@@ -98,7 +98,7 @@ static bool IsJointActuator(Actuator* act, JointActuatorType type)
 
 ROS2SimulationManager::ROS2SimulationManager(Scalar stepsPerSecond, std::string scenarioFilePath, const std::shared_ptr<rclcpp::Node>& nh)
 	: SimulationManager(stepsPerSecond, Solver::SI, CollisionFilter::EXCLUSIVE), scenarioPath_(scenarioFilePath), nh_(nh),
-      stateDivider_(1), stepCounter_(0), stopImageThread_(false)
+      stateDivider_(1), stepCounter_(0), stopImageThreads_(false)
 {
     //Simulation clock (similar to Gazebo): physics is paced by the wall clock scaled by the realtime factor,
     //and optionally the simulation time is published on /clock and used to stamp all messages
@@ -151,7 +151,7 @@ ROS2SimulationManager::ROS2SimulationManager(Scalar stepsPerSecond, std::string 
 ROS2SimulationManager::~ROS2SimulationManager()
 {
     StopSetpointThread();
-    StopImageThread();
+    StopImageThreads();
 }
 
 void ROS2SimulationManager::StopSetpointThread()
@@ -161,70 +161,97 @@ void ROS2SimulationManager::StopSetpointThread()
         setpointThread_.join();
 }
 
-void ROS2SimulationManager::StartImageThread()
+std::shared_ptr<ROS2SimulationManager::ImageJob> ROS2SimulationManager::NextImageJob()
 {
-    stopImageThread_ = false;
-    imageThread_ = std::thread([this]()
-    {
-        std::unique_lock<std::mutex> lock(imageMutex_);
-        while(true)
-        {
-            imageCondition_.wait(lock, [this]{ return stopImageThread_ || !pendingImages_.empty(); });
-            if(stopImageThread_)
-                return;
+    //A prepared frame is published once the camera's frames before it are, which keeps them in order
+    std::set<std::string> cameras;
+    for(const auto& job : pendingImages_)
+        if(cameras.insert(job->camera).second && job->state == ImageJob::State::READY)
+            return job;
+    for(const auto& job : pendingImages_)
+        if(job->state == ImageJob::State::QUEUED)
+            return job;
+    return nullptr;
+}
 
-            std::deque<std::pair<std::string, std::function<void()>>> images;
-            images.swap(pendingImages_);
-            lock.unlock();
-            imageCondition_.notify_all(); //There is room for new frames
-            for(auto& image : images)
+void ROS2SimulationManager::StartImageThreads()
+{
+    //Preparing and publishing a frame of a full HD camera with JPEG artifacts, for raw and compressed subscribers,
+    //takes most of its period on one thread, so a slower moment made the frames, and in lock step the simulation, wait
+    stopImageThreads_ = false;
+    for(size_t i=0; i<3; ++i)
+        imageThreads_.emplace_back([this]()
+        {
+            std::unique_lock<std::mutex> lock(imageMutex_);
+            while(true)
             {
+                std::shared_ptr<ImageJob> job;
+                imageCondition_.wait(lock, [this, &job]{ return stopImageThreads_ || (job = NextImageJob()) != nullptr; });
+                if(stopImageThreads_)
+                    return;
+
+                bool publish = job->state == ImageJob::State::READY;
+                job->state = publish ? ImageJob::State::PUBLISHING : ImageJob::State::PREPARING;
+                lock.unlock();
                 try
                 {
-                    image.second();
+                    publish ? job->publish() : job->prepare();
                 }
                 catch(const std::exception& e)
                 {
-                    RCLCPP_ERROR_STREAM(nh_->get_logger(), "Publishing image of '" << image.first << "' failed: " << e.what());
+                    RCLCPP_ERROR_STREAM(nh_->get_logger(), "Publishing image of '" << job->camera << "' failed: " << e.what());
                 }
+                lock.lock();
+                if(publish)
+                    pendingImages_.erase(std::remove(pendingImages_.begin(), pendingImages_.end(), job), pendingImages_.end());
+                else
+                    job->state = ImageJob::State::READY;
+                imageCondition_.notify_all(); //There is a frame to publish, or room for new ones
             }
-            lock.lock();
-        }
-    });
+        });
 }
 
-void ROS2SimulationManager::StopImageThread()
+void ROS2SimulationManager::StopImageThreads()
 {
     {
         std::lock_guard<std::mutex> lock(imageMutex_);
-        stopImageThread_ = true;
+        stopImageThreads_ = true;
         pendingImages_.clear();
     }
     imageCondition_.notify_all();
-    if(imageThread_.joinable())
-        imageThread_.join();
+    for(std::thread& thread : imageThreads_)
+        thread.join();
+    imageThreads_.clear();
 }
 
-void ROS2SimulationManager::PublishImageAsync(const std::string& camera, std::function<void()> publish)
+void ROS2SimulationManager::PublishImageAsync(const std::string& camera, std::function<void()> prepare, std::function<void()> publish)
 {
+    auto job = std::make_shared<ImageJob>();
+    job->camera = camera;
+    job->state = prepare ? ImageJob::State::QUEUED : ImageJob::State::READY;
+    job->prepare = std::move(prepare);
+    job->publish = std::move(publish);
     {
         std::unique_lock<std::mutex> lock(imageMutex_);
         if(lockStep_)
         {
             //Every frame is published: the renderer, and with it the simulation, waits when publishing cannot keep up
-            imageCondition_.wait(lock, [this]{ return stopImageThread_ || pendingImages_.size() < 8; });
-            if(stopImageThread_)
+            imageCondition_.wait(lock, [this]{ return stopImageThreads_ || pendingImages_.size() < 8; });
+            if(stopImageThreads_)
                 return;
-            pendingImages_.emplace_back(camera, std::move(publish));
+            pendingImages_.push_back(job);
         }
         else
         {
-            auto pending = std::find_if(pendingImages_.begin(), pendingImages_.end(), 
-                [&camera](const std::pair<std::string, std::function<void()>>& image) { return image.first == camera; });
-            if(pending != pendingImages_.end())
-                pending->second = std::move(publish); //Replaces a frame not yet published, which is stale by now
+            //Replaces a frame of the camera that no thread has taken yet, which is stale by now
+            auto waiting = std::find_if(pendingImages_.begin(), pendingImages_.end(), [&camera](const std::shared_ptr<ImageJob>& pending)
+            {
+                return pending->camera == camera && (pending->state == ImageJob::State::QUEUED || pending->state == ImageJob::State::READY);
+            });
+            if(waiting != pendingImages_.end())
+                *waiting = job;
             else
-                pendingImages_.emplace_back(camera, std::move(publish));
+                pendingImages_.push_back(job);
         }
     }
     imageCondition_.notify_all();
@@ -416,15 +443,15 @@ void ROS2SimulationManager::BuildScenario()
     // Setpoint callbacks and queued images reference the scenario, so they only run while it exists
     if(!setpointThread_.joinable())
         setpointThread_ = std::thread([this]() { setpointExecutor_->spin(); });
-    if(!imageThread_.joinable())
-        StartImageThread();
+    if(imageThreads_.empty())
+        StartImageThreads();
 }
 
 void ROS2SimulationManager::DestroyScenario()
 {
     cameraUseTimer_.reset();
     StopSetpointThread();
-    StopImageThread();
+    StopImageThreads();
 
     for(auto it = imgPubs_.begin(); it != imgPubs_.end(); ++it)
         it->second.shutdown();
@@ -1217,13 +1244,14 @@ void ROS2SimulationManager::ColorCameraImageReady(ColorCamera* cam)
     auto info = std::make_shared<sensor_msgs::msg::CameraInfo>(*cameraMsgPrototypes_[name].second);
     info->header.stamp = img->header.stamp;
 
-    //Publishing (and compressing, for image_transport subscribers) is left to the image thread
+    //Publishing (and compressing, for image_transport subscribers) is left to the image threads
     auto jpeg = cameraJpegQuality_.find(name);
     int jpegQuality = jpeg != cameraJpegQuality_.end() ? jpeg->second : 0;
-    PublishImageAsync(name, [this, name, img, info, jpegQuality]()
+    std::function<void()> artifacts;
+    if(jpegQuality > 0)
+        artifacts = [img, jpegQuality]() { CompressImage(*img, jpegQuality); };
+    PublishImageAsync(name, artifacts, [this, name, img, info]()
     {
-        if(jpegQuality > 0)
-            CompressImage(*img, jpegQuality);
         imgPubs_.at(name).publish(img);
         std::static_pointer_cast<rclcpp::Publisher<sensor_msgs::msg::CameraInfo>>(pubs_.at(name + "/info"))->publish(*info);
     });
@@ -1239,7 +1267,7 @@ void ROS2SimulationManager::DepthCameraImageReady(DepthCamera* cam)
     auto info = std::make_shared<sensor_msgs::msg::CameraInfo>(*cameraMsgPrototypes_[name].second);
     info->header.stamp = img->header.stamp;
 
-    PublishImageAsync(name, [this, name, img, info]()
+    PublishImageAsync(name, nullptr, [this, name, img, info]()
     {
         imgPubs_.at(name).publish(img);
         std::static_pointer_cast<rclcpp::Publisher<sensor_msgs::msg::CameraInfo>>(pubs_.at(name + "/info"))->publish(*info);
@@ -1330,7 +1358,7 @@ void ROS2SimulationManager::SegmentationCameraImageReady(SegmentationCamera* cam
         }
     }
 
-    PublishImageAsync(name, [this, name, img, info, img2, boxes]()
+    PublishImageAsync(name, nullptr, [this, name, img, info, img2, boxes]()
     {
         imgPubs_.at(name).publish(img);
         std::static_pointer_cast<rclcpp::Publisher<sensor_msgs::msg::CameraInfo>>(pubs_.at(name + "/info"))->publish(*info);

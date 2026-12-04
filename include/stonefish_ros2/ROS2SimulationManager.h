@@ -198,9 +198,9 @@ namespace sf
         rclcpp::Time CaptureStamp(Camera* cam);
         void PublishSegmentationLabels(const std::string& camera, const std_msgs::msg::Header& header);
         static void CompressImage(sensor_msgs::msg::Image& img, int quality);
-        void PublishImageAsync(const std::string& camera, std::function<void()> publish);
-        void StartImageThread();
-        void StopImageThread();
+        void PublishImageAsync(const std::string& camera, std::function<void()> prepare, std::function<void()> publish);
+        void StartImageThreads();
+        void StopImageThreads();
         void StopSetpointThread();
         void UpdateCameraUse();
         void PublishIdleCameraInfo(Sensor* sens, Scalar timeStep);
@@ -219,12 +219,21 @@ namespace sf
         rclcpp::CallbackGroup::SharedPtr setpointCallbackGroup_;
         rclcpp::executors::SingleThreadedExecutor::SharedPtr setpointExecutor_;
         std::thread setpointThread_;
-        //Camera images are published on their own thread, rather than by the renderer while it holds the drawing queue
-        std::thread imageThread_;
+        //Camera images are published by their own threads, rather than by the renderer while it holds the drawing queue
+        struct ImageJob
+        {
+            enum class State {QUEUED, PREPARING, READY, PUBLISHING};
+            std::string camera;
+            std::function<void()> prepare; //Frames of a camera in parallel
+            std::function<void()> publish; //Frames of a camera one at a time, in the order they were rendered
+            State state;
+        };
+        std::shared_ptr<ImageJob> NextImageJob();
+        std::vector<std::thread> imageThreads_;
         std::mutex imageMutex_;
         std::condition_variable imageCondition_;
-        std::deque<std::pair<std::string, std::function<void()>>> pendingImages_; //Unpublished frames (the latest of each camera, or all of them in lock step)
-        bool stopImageThread_;
+        std::deque<std::shared_ptr<ImageJob>> pendingImages_; //Unpublished frames, oldest first (the latest of each camera, or all of them in lock step)
+        bool stopImageThreads_;
         bool lockStep_; //Every frame of the cameras is published and the simulation waits for it
         std::shared_ptr<ROS2Interface> interface_;
         std::unordered_map<std::string, rclcpp::ServiceBase::SharedPtr> srvs_;
