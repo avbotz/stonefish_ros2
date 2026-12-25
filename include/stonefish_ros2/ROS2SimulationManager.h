@@ -202,6 +202,8 @@ namespace sf
         void StartImageThreads();
         void StopImageThreads();
         void StopSetpointThread();
+        void PublishClock();
+        void WaitForSetpoints(bool clockPublished);
         void UpdateCameraUse();
         void PublishIdleCameraInfo(Sensor* sens, Scalar timeStep);
 
@@ -219,6 +221,11 @@ namespace sf
         rclcpp::CallbackGroup::SharedPtr setpointCallbackGroup_;
         rclcpp::executors::SingleThreadedExecutor::SharedPtr setpointExecutor_;
         std::thread setpointThread_;
+        Scalar maxSetpointAge_; //The simulation waits for thruster setpoints when the last ones are older than this [s] (0 for never)
+        Scalar setpointTime_; //Simulation time at which thruster setpoints last came
+        std::chrono::milliseconds setpointPatience_; //How long to wait for them in real time
+        std::mutex setpointMutex_;
+        std::condition_variable setpointCondition_;
         //Camera images are published by their own threads, rather than by the renderer while it holds the drawing queue
         struct ImageJob
         {

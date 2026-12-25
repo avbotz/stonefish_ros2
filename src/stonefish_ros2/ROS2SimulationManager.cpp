@@ -98,7 +98,7 @@ static bool IsJointActuator(Actuator* act, JointActuatorType type)
 
 ROS2SimulationManager::ROS2SimulationManager(Scalar stepsPerSecond, std::string scenarioFilePath, const std::shared_ptr<rclcpp::Node>& nh)
 	: SimulationManager(stepsPerSecond, Solver::SI, CollisionFilter::EXCLUSIVE), scenarioPath_(scenarioFilePath), nh_(nh),
-      stateDivider_(1), stepCounter_(0), stopImageThreads_(false)
+      stateDivider_(1), stepCounter_(0), setpointTime_(0), setpointPatience_(20000), stopImageThreads_(false)
 {
     //Simulation clock (similar to Gazebo): physics is paced by the wall clock scaled by the realtime factor,
     //and optionally the simulation time is published on /clock and used to stamp all messages
@@ -127,6 +127,8 @@ ROS2SimulationManager::ROS2SimulationManager(Scalar stepsPerSecond, std::string 
     lockStep_ = nh_->declare_parameter("lock_step", false);
     if(nh_->declare_parameter("start_paused", false))
         SetPaused(true);
+    //A controller in the loop is never late, however fast the simulation runs or slow the computer is
+    maxSetpointAge_ = nh_->declare_parameter("max_setpoint_age", 0.0);
 
     //Robot state (TF, joints, actuators) and /clock are published from the physics thread, and each message
     //costs per subscriber. Publishing them every step (0) is rarely needed: the controllers run far slower.
@@ -159,6 +161,35 @@ void ROS2SimulationManager::StopSetpointThread()
     setpointExecutor_->cancel();
     if(setpointThread_.joinable())
         setpointThread_.join();
+}
+
+void ROS2SimulationManager::PublishClock()
+{
+    rosgraph_msgs::msg::Clock msg;
+    msg.clock = clock_->now();
+    clockPub_->publish(msg);
+}
+
+void ROS2SimulationManager::WaitForSetpoints(bool clockPublished)
+{
+    //Runs in the physics thread, once the clock and the measurements that the controller needs are out
+    if(maxSetpointAge_ <= Scalar(0))
+        return;
+    std::unique_lock<std::mutex> lock(setpointMutex_);
+    auto recent = [&]{ return GetSimulationTime() - setpointTime_ <= maxSetpointAge_; };
+    auto end = std::chrono::steady_clock::now() + setpointPatience_;
+    while(!recent())
+    {
+        if(std::chrono::steady_clock::now() >= end || !rclcpp::ok())
+        {
+            setpointPatience_ = std::chrono::milliseconds(0); //Nobody sends any: the simulation goes on until somebody does
+            return;
+        }
+        if(clockPub_ != nullptr && !clockPublished)
+            PublishClock();
+        clockPublished = false; //Again after a while: a controller that has just started has not heard it yet
+        setpointCondition_.wait_for(lock, std::chrono::milliseconds(50), recent);
+    }
 }
 
 std::shared_ptr<ROS2SimulationManager::ImageJob> ROS2SimulationManager::NextImageJob()
@@ -476,7 +507,7 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
 
     //Setpoints are applied every step, robot state is only published every stateDivider_ steps
     //and after the last of the steps requested from a paused simulation, so that its end can be observed
-    bool publishState = stepCounter_++ % stateDivider_ == 0 || (IsPaused() && GetRequestedSteps() == 0);
+    bool publishState = ++stepCounter_ % stateDivider_ == 0 || (IsPaused() && GetRequestedSteps() == 0);
 
     ////////////////////////////////////////CLOCK////////////////////////////////////////////////
     if(clockPub_ != nullptr)
@@ -485,11 +516,7 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
         if(rcl_set_ros_time_override(clock_->get_clock_handle(), t) != RCL_RET_OK)
             RCLCPP_ERROR_STREAM_ONCE(nh_->get_logger(), "Failed to update the simulation clock!");
         if(publishState)
-        {
-            rosgraph_msgs::msg::Clock msg;
-            msg.clock = rclcpp::Time(t, RCL_ROS_TIME);
-            clockPub_->publish(msg);
-        }
+            PublishClock();
     }
 
     ////////////////////////////////////////SENSORS//////////////////////////////////////////////
@@ -815,6 +842,8 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
         }
     }
 
+    WaitForSetpoints(publishState);
+
     //////////////////////////////////////////////ACTUATORS//////////////////////////////////////////
     for(size_t i=0; i<rosRobots_.size(); ++i)
     {
@@ -886,9 +915,11 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
                         }
                         if(rosRobots_[i]->supplyVoltageChanged_)
                             th->SetSupplyVoltage(rosRobots_[i]->supplyVoltage_);
-                            
+                        if(!publishState)
+                            break;
+
                         auto it = pubs_.find(actuator->GetName()+"/wrench");
-                        if(publishState && it != pubs_.end())
+                        if(it != pubs_.end())
                         {
                             geometry_msgs::msg::WrenchStamped msg;
                             msg.header.stamp = clock_->now();
@@ -1710,6 +1741,13 @@ void ROS2SimulationManager::ThrustersCallback(const std_msgs::msg::Float64MultiA
     for(size_t i=0; i<robot->thrusterSetpoints_.size(); ++i)
         robot->thrusterSetpoints_[i] = msg->data[i];
     robot->thrusterSetpointsChanged_ = true;
+    {
+        std::lock_guard<std::mutex> lock(setpointMutex_);
+        setpointTime_ = GetSimulationTime();
+        if(setpointTime_ > Scalar(0)) //Not what a controller says before it has heard the clock
+            setpointPatience_ = std::chrono::milliseconds(500);
+    }
+    setpointCondition_.notify_one();
 }
 
 void ROS2SimulationManager::SupplyVoltageCallback(const std_msgs::msg::Float64::SharedPtr msg, ROS2Robot* robot)
@@ -1856,7 +1894,7 @@ rcl_interfaces::msg::SetParametersResult ROS2SimulationManager::ParametersCallba
     for(const rclcpp::Parameter& p : params)
     {
         if(p.get_name() == "publish_clock" || p.get_name() == "seed" || p.get_name() == "lock_step" 
-           || p.get_name() == "start_paused" || p.get_name() == "offscreen")
+           || p.get_name() == "start_paused" || p.get_name() == "offscreen" || p.get_name() == "max_setpoint_age")
         {
             res.successful = false;
             res.reason = "Parameter '" + p.get_name() + "' can only be set at startup.";
