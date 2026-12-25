@@ -96,6 +96,8 @@ namespace sf
         bool rudderSetpointsChanged_;
         bool respawnRequested_;
         Transform respawnOrigin_;
+        rclcpp::Publisher<std_msgs::msg::String>::SharedPtr contactsPub_; //The names of what its links touch, whenever that changes
+        std::string contacts_;
         Scalar supplyVoltage_; //Supply voltage of the thrusters [V]
         bool supplyVoltageChanged_;
 
@@ -203,6 +205,7 @@ namespace sf
         void StopImageThreads();
         void StopSetpointThread();
         void PublishClock();
+        void PublishContacts(ROS2Robot* robot);
         void WaitForSetpoints(bool clockPublished);
         void UpdateCameraUse();
         void PublishIdleCameraInfo(Sensor* sens, Scalar timeStep);

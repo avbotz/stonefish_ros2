@@ -465,6 +465,10 @@ bool ROS2ScenarioParser::ParseRobot(XMLElement* element)
         if(nThrusters > 0 && item->QueryStringAttribute("thrusters", &topicThr) == XML_SUCCESS)
             pubs[robot->GetName() + "/thrusters"] = nh_->create_publisher<stonefish_ros2::msg::ThrusterState>(std::string(topicThr), 10);
 
+        const char* topicContacts = nullptr;
+        if(item->QueryStringAttribute("contacts", &topicContacts) == XML_SUCCESS)
+            ros2Robot->contactsPub_ = nh_->create_publisher<std_msgs::msg::String>(std::string(topicContacts), rclcpp::QoS(1).transient_local());
+
         if(nServos > 0 && item->QueryStringAttribute("servos", &topicSrv) == XML_SUCCESS)
             pubs[robot->GetName() + "/servos"] = nh_->create_publisher<sensor_msgs::msg::JointState>(std::string(topicSrv), 10);
 

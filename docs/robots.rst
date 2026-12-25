@@ -60,6 +60,15 @@ The setpoints are expected to be published using a message of type ``std_msgs::m
         <ros_publisher thrusters="/my_thruster_state"/>
     </robot>
 
+What the links of the robot touch is published by name, one a line, whenever it changes (``std_msgs::msg::String``, latched; empty for nothing), e.g. to judge a run:
+
+.. code-block:: xml
+
+    <robot name="Robot" fixed="false" self_collisions="false">
+        <!-- all robot definitions -->
+        <ros_publisher contacts="/my_contacts"/>
+    </robot>
+
 The thrust of thrusters driven by open-loop speed controllers depends on the battery voltage. When their thrust models are defined for multiple supply voltages, the supply voltage of all thrusters of the robot [V] can be updated during the simulation, with messages of type ``std_msgs::msg::Float64`` sent to the topic defined by the optional attribute ``supply_voltage``:
 
 .. code-block:: xml

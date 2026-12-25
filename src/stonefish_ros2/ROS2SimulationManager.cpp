@@ -33,6 +33,7 @@
 
 #include "stonefish_ros2/msg/thruster_state.hpp"
 #include "stonefish_ros2/msg/debug_physics.hpp"
+#include <set>
 #include "sensor_msgs/msg/joint_state.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "std_msgs/msg/bool.hpp"
@@ -190,6 +191,41 @@ void ROS2SimulationManager::WaitForSetpoints(bool clockPublished)
         clockPublished = false; //Again after a while: a controller that has just started has not heard it yet
         setpointCondition_.wait_for(lock, std::chrono::milliseconds(50), recent);
     }
+}
+
+void ROS2SimulationManager::PublishContacts(ROS2Robot* robot)
+{
+    std::set<const Entity*> links;
+    SolidEntity* link;
+    for(size_t i=0; (link = robot->robot_->GetLink(i)) != nullptr; ++i)
+        links.insert(link);
+
+    std::set<std::string> touched;
+    btDispatcher* dispatcher = GetDynamicsWorld()->getDispatcher();
+    for(int i=0; i<dispatcher->getNumManifolds(); ++i)
+    {
+        btPersistentManifold* manifold = dispatcher->getManifoldByIndexInternal(i);
+        const Entity* a = static_cast<const Entity*>(manifold->getBody0()->getUserPointer());
+        const Entity* b = static_cast<const Entity*>(manifold->getBody1()->getUserPointer());
+        if(a == nullptr || b == nullptr || links.count(a) == links.count(b))
+            continue;
+        for(int k=0; k<manifold->getNumContacts(); ++k)
+            if(manifold->getContactPoint(k).getDistance() <= Scalar(0.001)) //Points up to 2 cm apart are kept
+            {
+                touched.insert((links.count(a) ? b : a)->GetName());
+                break;
+            }
+    }
+
+    std::string names;
+    for(const std::string& name : touched)
+        names += (names.empty() ? "" : "\n") + name;
+    if(names == robot->contacts_)
+        return;
+    robot->contacts_ = names;
+    std_msgs::msg::String msg;
+    msg.data = names;
+    robot->contactsPub_->publish(msg);
 }
 
 std::shared_ptr<ROS2SimulationManager::ImageJob> ROS2SimulationManager::NextImageJob()
@@ -847,6 +883,9 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
     //////////////////////////////////////////////ACTUATORS//////////////////////////////////////////
     for(size_t i=0; i<rosRobots_.size(); ++i)
     {
+        if(publishState && rosRobots_[i]->contactsPub_ != nullptr)
+            PublishContacts(rosRobots_[i].get());
+
         unsigned int aID = 0;
         Actuator* actuator;
         unsigned int thID = 0;
