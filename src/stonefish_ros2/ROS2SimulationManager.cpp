@@ -171,6 +171,8 @@ void ROS2SimulationManager::PublishClock()
     clockPub_->publish(msg);
 }
 
+static constexpr std::chrono::milliseconds SETPOINT_WAIT(500); //For the answer of one cycle
+
 void ROS2SimulationManager::WaitForSetpoints(bool clockPublished)
 {
     //Runs in the physics thread, once the clock and the measurements that the controller needs are out
@@ -178,12 +180,14 @@ void ROS2SimulationManager::WaitForSetpoints(bool clockPublished)
         return;
     std::unique_lock<std::mutex> lock(setpointMutex_);
     auto recent = [&]{ return GetSimulationTime() - setpointTime_ <= maxSetpointAge_; };
-    auto end = std::chrono::steady_clock::now() + setpointPatience_;
+    auto end = std::chrono::steady_clock::now() + std::min(setpointPatience_, SETPOINT_WAIT);
     while(!recent())
     {
         if(std::chrono::steady_clock::now() >= end || !rclcpp::ok())
         {
-            setpointPatience_ = std::chrono::milliseconds(0); //Nobody sends any: the simulation goes on until somebody does
+            //On to the next cycle: at the start, answers get lost until everybody is connected, and the controller gives one a cycle
+            setpointTime_ = GetSimulationTime();
+            setpointPatience_ -= std::min(setpointPatience_, SETPOINT_WAIT);
             return;
         }
         if(clockPub_ != nullptr && !clockPublished)
@@ -1784,7 +1788,7 @@ void ROS2SimulationManager::ThrustersCallback(const std_msgs::msg::Float64MultiA
         std::lock_guard<std::mutex> lock(setpointMutex_);
         setpointTime_ = GetSimulationTime();
         if(setpointTime_ > Scalar(0)) //Not what a controller says before it has heard the clock
-            setpointPatience_ = std::chrono::milliseconds(500);
+            setpointPatience_ = SETPOINT_WAIT;
     }
     setpointCondition_.notify_one();
 }
