@@ -28,12 +28,15 @@
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/image.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
-#include "tf2_ros/transform_broadcaster.h"
+#include "tf2_ros/transform_broadcaster.hpp"
 
 #include <Stonefish/StonefishCommon.h>
 
 namespace sf
 {
+    //! Where /clock starts [s]. ROS takes 0 for a clock that is not set, and refuses times before it.
+    constexpr Scalar CLOCK_START(10);
+
     class Accelerometer;
     class Gyroscope;
     class IMU;

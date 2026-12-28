@@ -21,7 +21,7 @@ where:
 
 The simulation clock of both simulators is controlled with the following ROS parameters (also exposed as arguments of the provided launch files):
 
-* publish_clock - if ``true``, the simulation time is published on the ``/clock`` topic and used to stamp all messages, so that other nodes can follow it with ``use_sim_time:=true`` (default: ``false``, messages are stamped with the system time)
+* publish_clock - if ``true``, the simulation time is published on the ``/clock`` topic and used to stamp all messages, so that other nodes can follow it with ``use_sim_time:=true``; it starts at 10 s, as ROS takes 0 for a clock that is not set (default: ``false``, messages are stamped with the system time)
 * realtime_factor - the speed of the simulation relative to real time, e.g. 0.5 runs at half speed (default: 1.0); it can also be changed while the simulation is running, using ``ros2 param set``
 
 The following ROS parameters, set at startup, make the simulation repeatable and independent of the speed of the computer:

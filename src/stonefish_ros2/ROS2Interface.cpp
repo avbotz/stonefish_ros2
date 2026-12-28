@@ -111,10 +111,8 @@ rclcpp::Time ROS2Interface::SampleStamp(const Sample& s) const
     Scalar age = sim->GetSimulationTime(true) - s.GetTimestamp() - Scalar(1)/sim->GetStepsPerSecond();
     if(age < Scalar(1e-6))
         return now;
-    rcl_duration_value_t ageNs = (rcl_duration_value_t)std::llround(age * Scalar(1e9));
-    if(ageNs >= now.nanoseconds())
-        return rclcpp::Time(0, 0, now.get_clock_type());
-    return now - rclcpp::Duration(std::chrono::nanoseconds(ageNs));
+    age = std::min(age, Scalar(now.seconds()) - CLOCK_START); //Taken before the start
+    return now - rclcpp::Duration(std::chrono::nanoseconds(std::llround(age * Scalar(1e9))));
 }
 
 void ROS2Interface::PublishTF(std::unique_ptr<tf2_ros::TransformBroadcaster>& br, const sf::Transform& T, const rclcpp::Time& t, const std::string &frame_id, const std::string &child_frame_id) const

@@ -87,6 +87,11 @@ using namespace std::placeholders;
 namespace sf
 {
 
+static rcl_time_point_value_t ClockTime(Scalar simulationTime)
+{
+    return std::llround((CLOCK_START + simulationTime) * Scalar(1e9));
+}
+
 static bool IsLinkActuator(Actuator* act, LinkActuatorType type)
 {
     return act->GetType() == ActuatorType::LINK && static_cast<LinkActuator*>(act)->GetLinkActuatorType() == type;
@@ -113,7 +118,7 @@ ROS2SimulationManager::ROS2SimulationManager(Scalar stepsPerSecond, std::string 
     {
         clock_ = std::make_shared<rclcpp::Clock>(RCL_ROS_TIME);
         if(rcl_enable_ros_time_override(clock_->get_clock_handle()) != RCL_RET_OK
-           || rcl_set_ros_time_override(clock_->get_clock_handle(), 0) != RCL_RET_OK)
+           || rcl_set_ros_time_override(clock_->get_clock_handle(), ClockTime(Scalar(0))) != RCL_RET_OK)
             throw std::runtime_error("Failed to initialize the simulation clock!");
         clockPub_ = nh_->create_publisher<rosgraph_msgs::msg::Clock>("/clock", rclcpp::ClockQoS());
     }
@@ -380,8 +385,8 @@ rclcpp::Time ROS2SimulationManager::CaptureStamp(Camera* cam)
     //The capture time is on the system time base, so it is shifted to the simulation time published on /clock.
     if(clockPub_ != nullptr)
     {
-        Scalar t = std::max(cam->GetLastCaptureTime() - GetSimulationTimeOffset(), Scalar(0)); //Frames from before the start are stamped 0
-        return rclcpp::Time((rcl_time_point_value_t)std::llround(t * Scalar(1e9)), RCL_ROS_TIME);
+        Scalar t = std::max(cam->GetLastCaptureTime() - GetSimulationTimeOffset(), Scalar(0)); //Taken before the start
+        return rclcpp::Time(ClockTime(t), RCL_ROS_TIME);
     }
     return clock_->now();
 }
@@ -488,7 +493,7 @@ void ROS2SimulationManager::BuildScenario()
     bool success = parser.Parse(scenarioPath_);
 
     // Save log
-    std::string logPath = rclcpp::get_logging_directory().string() + "/stonefish_ros2_parser.log";
+    std::string logPath = rclcpp::get_log_directory().string() + "/stonefish_ros2_parser.log";
     bool success2 = parser.SaveLog(logPath);
 
     if(!success)
@@ -553,8 +558,7 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
     ////////////////////////////////////////CLOCK////////////////////////////////////////////////
     if(clockPub_ != nullptr)
     {
-        rcl_time_point_value_t t = (rcl_time_point_value_t)std::llround(GetSimulationTime() * Scalar(1e9));
-        if(rcl_set_ros_time_override(clock_->get_clock_handle(), t) != RCL_RET_OK)
+        if(rcl_set_ros_time_override(clock_->get_clock_handle(), ClockTime(GetSimulationTime())) != RCL_RET_OK)
             RCLCPP_ERROR_STREAM_ONCE(nh_->get_logger(), "Failed to update the simulation clock!");
         if(publishState)
             PublishClock();
@@ -1575,13 +1579,13 @@ void ROS2SimulationManager::StepService(const stonefish_ros2::srv::Step::Request
 {
     if(!IsPaused())
     {
-        res->time = GetSimulationTime();
+        res->time = CLOCK_START + GetSimulationTime();
         res->message = "Only a paused simulation can be stepped.";
         res->success = false;
         return;
     }
     //The steps are simulated by the simulation thread, as fast as possible
-    res->time = GetSimulationTime() + (Scalar)(GetRequestedSteps() + req->steps)/GetStepsPerSecond();
+    res->time = CLOCK_START + GetSimulationTime() + (Scalar)(GetRequestedSteps() + req->steps)/GetStepsPerSecond();
     RequestSteps(req->steps);
     res->message = "Stepping the simulation.";
     res->success = true;

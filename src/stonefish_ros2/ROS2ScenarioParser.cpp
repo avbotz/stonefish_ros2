@@ -30,7 +30,7 @@
 #include "stonefish_ros2/ROS2ActuatorPluginInterface.h"
 #include "stonefish_ros2/ROS2CommPluginInterface.h"
 
-#include "ament_index_cpp/get_package_share_directory.hpp"
+#include "ament_index_cpp/get_package_share_path.hpp"
 #include "std_srvs/srv/set_bool.hpp"
 #include "std_srvs/srv/trigger.hpp"
 #include "std_msgs/msg/bool.hpp"
@@ -126,7 +126,7 @@ std::string ROS2ScenarioParser::SubstituteROSVars(const std::string& value)
 
         if (results[0] == "find")
         {
-            std::string packagePath = ament_index_cpp::get_package_share_directory(results[1]);
+            std::string packagePath = ament_index_cpp::get_package_share_path(results[1]).string();
             if (packagePath.empty())
             {
                 log.Print(MessageType::ERROR, "[ROS] Could not find package '%s'!", results[1].c_str());
