@@ -60,6 +60,15 @@ namespace sf
     class USBL;
     class AnimatedEntity;
 
+    //! How the measurements of a scalar sensor are published (optional attributes of its publisher).
+    struct SensorMsgOptions
+    {
+        std::string frameId; //Frame of the measurements ("" for the default one)
+        bool enu = false; //Orientation in the east-north-up world frame instead of the north-east-down one
+        bool onlyBottomLock = false; //Altitude not published at all without a bottom lock, instead of a negative one
+        double minVelocityVariance = 0; //Least variance reported for the velocity [m^2 s^-2]
+    };
+
     class ROS2Interface
     {
     public:
@@ -69,10 +78,11 @@ namespace sf
         void PublishTF(std::unique_ptr<tf2_ros::TransformBroadcaster>& br, const sf::Transform& T, const rclcpp::Time& t, const std::string &frame_id, const std::string &child_frame_id) const;
         void PublishAccelerometer(rclcpp::PublisherBase::SharedPtr pub, Accelerometer* acc) const;
         void PublishGyroscope(rclcpp::PublisherBase::SharedPtr pub, Gyroscope* gyro) const;
-        void PublishIMU(rclcpp::PublisherBase::SharedPtr pub, IMU* imu) const;
+        void PublishIMU(rclcpp::PublisherBase::SharedPtr pub, IMU* imu, const SensorMsgOptions& options) const;
         void PublishPressure(rclcpp::PublisherBase::SharedPtr pub, Pressure* press) const;
         void PublishDVL(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl) const;
-        void PublishDVLAltitude(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl) const;
+        void PublishDVLVelocity(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl, const SensorMsgOptions& options) const;
+        void PublishDVLAltitude(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl, const SensorMsgOptions& options) const;
         void PublishGPS(rclcpp::PublisherBase::SharedPtr pub, GPS* gps) const;
         void PublishOdometry(rclcpp::PublisherBase::SharedPtr pub, Odometry* odom) const;
         void PublishINS(rclcpp::PublisherBase::SharedPtr pub, INS* ins) const;

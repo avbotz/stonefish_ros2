@@ -25,7 +25,7 @@ Moreover, an additional functionality is available - an automatically generated 
         <ros_service set_enabled="/service_name"/>
     </sensor>
 
-The above service is of type ``std_srvs::srv::SetBool``.
+The above service is of type ``std_srvs::srv::SetBool``. A sensor with such a service starts disabled, unless the optional attribute ``enabled`` is ``true``.
 
 The messages of the joint and link sensors are stamped with the time at which the measurement was taken. For a sensor defined with a ``latency`` it is earlier than the time of publishing, like for a real device that reports the time of validity of its data.
 
@@ -60,6 +60,15 @@ IMU
 
 Message type: ``sensor_msgs::msg::Imu``
 
+The orientation is that of the frame of the sensor in the north-east-down world frame. With the optional attribute ``enu`` of the ``ros_publisher`` tag it is given in the east-north-up frame, as REP 103 has it; the frame of the sensor is the one defined by its ``origin``. The ``frame_id`` of the message is the name of the sensor, unless defined by the attribute of this name.
+
+.. code-block:: xml
+
+    <sensor name="..." type="imu">
+        <!-- standard sensor definitions -->
+        <ros_publisher topic="/imu/data" enu="true" frame_id="imu_link"/>
+    </sensor>
+
 Odometry
 --------
 
@@ -78,6 +87,17 @@ Message type: ``stonefish_ros2::msg::DVL``
 The message contains the state of the four beams: the measured range and velocity along the beam, or a negative range and covariance if the beam did not return a usable echo. Without a bottom lock (less than three valid beams) the velocity is zero, and the altitude and the diagonal of the velocity covariance are set to -1.
 
 Second message type (*altitude_topic*): ``sensor_msgs::msg::Range``
+
+Third message type (*velocity_topic*): ``geometry_msgs::msg::TwistWithCovarianceStamped``, published only with a bottom lock
+
+Each of the topics is optional. The second and the third message, which are of the types that state estimators and drivers of real devices use, can be adjusted with optional attributes of the ``ros_publisher`` tag: their ``frame_id``, the least variance of the velocity that is reported (``min_velocity_variance``), and whether the altitude is, like the velocity, only published with a bottom lock (``only_bottom_lock``).
+
+.. code-block:: xml
+
+    <sensor name="..." type="dvl">
+        <!-- standard sensor definitions -->
+        <ros_publisher velocity_topic="/dvl/velocity" altitude_topic="/altitude" frame_id="dvl_link" min_velocity_variance="0.0001" only_bottom_lock="true"/>
+    </sensor>
 
 Pressure
 --------

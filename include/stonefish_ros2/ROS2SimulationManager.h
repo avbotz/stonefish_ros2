@@ -55,9 +55,10 @@
 #include <Stonefish/core/SimulationManager.h>
 #include <Stonefish/actuators/Servo.h>
 
+#include "stonefish_ros2/ROS2Interface.h"
+
 namespace sf
 {
-    class ROS2Interface;
     class Uniform;
     class Jet;
     class ManualTrajectory;
@@ -144,6 +145,9 @@ namespace sf
         std::unordered_map<std::string, std::pair<sensor_msgs::msg::Image::SharedPtr, sensor_msgs::msg::CameraInfo::SharedPtr>>& GetCameraMsgPrototypes();
         std::unordered_map<std::string, std::tuple<sensor_msgs::msg::Image::SharedPtr, sensor_msgs::msg::CameraInfo::SharedPtr, sensor_msgs::msg::Image::SharedPtr>>& GetDualImageCameraMsgPrototypes();
 		std::unordered_map<std::string, std::pair<sensor_msgs::msg::Image::SharedPtr, sensor_msgs::msg::Image::SharedPtr>>& GetSonarMsgPrototypes();        
+
+        //! How the measurements of the scalar sensors are published, by the names of the sensors.
+        std::unordered_map<std::string, SensorMsgOptions>& GetSensorMsgOptions();
 
         void EnableCurrentsService(const std_srvs::srv::Trigger::Request::SharedPtr req, 
                             std_srvs::srv::Trigger::Response::SharedPtr res);
@@ -256,6 +260,7 @@ namespace sf
             sensor_msgs::msg::CameraInfo::SharedPtr, sensor_msgs::msg::Image::SharedPtr>> dualImageCameraMsgPrototypes_;
         std::unordered_map<std::string, std::pair<sensor_msgs::msg::Image::SharedPtr, 
             sensor_msgs::msg::Image::SharedPtr>> sonarMsgPrototypes_;
+        std::unordered_map<std::string, SensorMsgOptions> sensorMsgOptions_;
         std::unordered_map<std::string, unsigned int> segmentationLabelsRevisions_; //Revision of the labels last published for each segmentation camera
         std::unordered_map<std::string, int> cameraJpegQuality_; //Quality of the JPEG compression applied to the images of a camera (as in a camera streaming MJPEG)
         std::unordered_map<std::string, unsigned int> segmentationMinPixels_; //Least visible pixels of an object in the bounding boxes published by a segmentation camera

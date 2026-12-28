@@ -83,6 +83,19 @@
 namespace sf
 {
 
+static bool HasBottomLock(const Sample& s)
+{
+    unsigned short status = (unsigned short)trunc(s.GetValue(7));
+    return status == 0 || status == 2;
+}
+
+//Variances of the horizontal and of the vertical velocity, which is lower because of the geometry of the beams
+static std::pair<Scalar, Scalar> VelocityVariances(DVL* dvl)
+{
+    Scalar horizontal = dvl->GetVelocityStdDev() * dvl->GetVelocityStdDev();
+    return {horizontal, horizontal * btTan(dvl->GetBeamAngle()) * btTan(dvl->GetBeamAngle())/Scalar(2)};
+}
+
 ROS2Interface::ROS2Interface(const std::shared_ptr<rclcpp::Node> nh, const rclcpp::Clock::SharedPtr clock) : nh_(nh), clock_(clock)
 {
 }
@@ -159,11 +172,13 @@ void ROS2Interface::PublishGyroscope(rclcpp::PublisherBase::SharedPtr pub, Gyros
     std::static_pointer_cast<rclcpp::Publisher<geometry_msgs::msg::TwistWithCovarianceStamped>>(pub)->publish(msg);
 }
 
-void ROS2Interface::PublishIMU(rclcpp::PublisherBase::SharedPtr pub, IMU* imu) const
+void ROS2Interface::PublishIMU(rclcpp::PublisherBase::SharedPtr pub, IMU* imu, const SensorMsgOptions& options) const
 {
     Sample s = imu->GetLastSample();
     sf::Vector3 rpy = sf::Vector3(s.GetValue(0), s.GetValue(1), s.GetValue(2));
     sf::Quaternion quat(rpy.z(), rpy.y(), rpy.x());
+    if(options.enu)
+        quat = sf::Quaternion(SIMDSQRT12, SIMDSQRT12, 0, 0) * quat; //Swaps north and east, and turns down into up
     sf::Vector3 angleStdDev = sf::Vector3(imu->GetSensorChannelDescription(0).stdDev,
                                           imu->GetSensorChannelDescription(1).stdDev,
                                           imu->GetSensorChannelDescription(2).stdDev);
@@ -176,7 +191,7 @@ void ROS2Interface::PublishIMU(rclcpp::PublisherBase::SharedPtr pub, IMU* imu) c
     //Variance is sigma^2!
     sensor_msgs::msg::Imu msg;
     msg.header.stamp = SampleStamp(s);    
-    msg.header.frame_id = imu->GetName();
+    msg.header.frame_id = options.frameId.empty() ? imu->GetName() : options.frameId;
     msg.orientation.x = quat.x();
     msg.orientation.y = quat.y();
     msg.orientation.z = quat.z();
@@ -215,12 +230,8 @@ void ROS2Interface::PublishDVL(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl) c
 {
     //Get data
     Sample s = dvl->GetLastSample();
-    unsigned short status = (unsigned short)trunc(s.GetValue(7));
-    bool bottomLock = status == 0 || status == 2;
-    //Noise of the horizontal velocity; the vertical one is lower because of the geometry of the beams
-    sf::Scalar vVariance = dvl->GetVelocityStdDev();
-    vVariance *= vVariance; //Variance is square of standard deviation
-    sf::Scalar vzVariance = vVariance * btTan(dvl->GetBeamAngle()) * btTan(dvl->GetBeamAngle())/sf::Scalar(2);
+    bool bottomLock = HasBottomLock(s);
+    auto [vVariance, vzVariance] = VelocityVariances(dvl);
     //Publish DVL message
     stonefish_ros2::msg::DVL msg;
     msg.header.stamp = SampleStamp(s);
@@ -258,11 +269,31 @@ void ROS2Interface::PublishDVL(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl) c
     std::static_pointer_cast<rclcpp::Publisher<stonefish_ros2::msg::DVL>>(pub)->publish(msg);
 }
 
-void ROS2Interface::PublishDVLAltitude(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl) const
+void ROS2Interface::PublishDVLVelocity(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl, const SensorMsgOptions& options) const
+{
+    Sample s = dvl->GetLastSample();
+    if(!HasBottomLock(s))
+        return;
+    auto [vVariance, vzVariance] = VelocityVariances(dvl);
+    geometry_msgs::msg::TwistWithCovarianceStamped msg;
+    msg.header.stamp = SampleStamp(s);
+    msg.header.frame_id = options.frameId.empty() ? dvl->GetName() : options.frameId;
+    msg.twist.twist.linear.x = s.GetValue(0);
+    msg.twist.twist.linear.y = s.GetValue(1);
+    msg.twist.twist.linear.z = s.GetValue(2);
+    msg.twist.covariance[0] = btMax(vVariance, Scalar(options.minVelocityVariance));
+    msg.twist.covariance[7] = msg.twist.covariance[0];
+    msg.twist.covariance[14] = btMax(vzVariance, Scalar(options.minVelocityVariance));
+    std::static_pointer_cast<rclcpp::Publisher<geometry_msgs::msg::TwistWithCovarianceStamped>>(pub)->publish(msg);
+}
+
+void ROS2Interface::PublishDVLAltitude(rclcpp::PublisherBase::SharedPtr pub, DVL* dvl, const SensorMsgOptions& options) const
 {
     //Get data
     Sample s = dvl->GetLastSample();
-    unsigned short status = (unsigned short)trunc(s.GetValue(7));
+    bool bottomLock = HasBottomLock(s);
+    if(options.onlyBottomLock && !bottomLock)
+        return;
     sf::Vector3 velMax;
     sf::Scalar altMin, altMax;
     dvl->GetRange(velMax, altMin, altMax);
@@ -270,12 +301,12 @@ void ROS2Interface::PublishDVLAltitude(rclcpp::PublisherBase::SharedPtr pub, DVL
     //Publish range message
     sensor_msgs::msg::Range msg;
     msg.header.stamp = SampleStamp(s);
-    msg.header.frame_id = dvl->GetName() + "_altitude";
+    msg.header.frame_id = options.frameId.empty() ? dvl->GetName() + "_altitude" : options.frameId;
     msg.radiation_type = msg.ULTRASOUND;
     msg.field_of_view = beamAngle*2;
     msg.min_range = altMin;
     msg.max_range = altMax;
-    msg.range = (status == 0 || status == 2) ? s.GetValue(3) : -1.0;
+    msg.range = bottomLock ? s.GetValue(3) : -1.0;
     std::static_pointer_cast<rclcpp::Publisher<sensor_msgs::msg::Range>>(pub)->publish(msg);
 }
 

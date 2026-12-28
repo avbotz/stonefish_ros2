@@ -534,6 +534,7 @@ void ROS2SimulationManager::DestroyScenario()
     cameraMsgPrototypes_.clear();
     sonarMsgPrototypes_.clear();
     segmentationLabelsRevisions_.clear();
+    sensorMsgOptions_.clear();
     cameraJpegQuality_.clear();
     segmentationMinPixels_.clear();
     rosRobots_.clear();
@@ -575,10 +576,28 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
 
         if(sensor->GetType() != SensorType::VISION)
         {
+            const SensorMsgOptions& options = sensorMsgOptions_[sensor->GetName()];
+            ScalarSensorType type = static_cast<ScalarSensor*>(sensor)->GetScalarSensorType();
+            if(type == ScalarSensorType::DVL) //All of its topics are optional
+            {
+                auto publisher = [&](const char* topic)
+                {
+                    auto pub = pubs_.find(sensor->GetName() + topic);
+                    return pub != pubs_.end() ? pub->second : nullptr;
+                };
+                if(auto pub = publisher(""))
+                    interface_->PublishDVL(pub, (DVL*)sensor);
+                if(auto pub = publisher("/velocity"))
+                    interface_->PublishDVLVelocity(pub, (DVL*)sensor, options);
+                if(auto pub = publisher("/altitude"))
+                    interface_->PublishDVLAltitude(pub, (DVL*)sensor, options);
+                sensor->MarkDataOld();
+                continue;
+            }
             if(pubs_.find(sensor->GetName()) == pubs_.end())
                 continue;
 
-            switch(static_cast<ScalarSensor*>(sensor)->GetScalarSensorType())
+            switch(type)
             {
                 case ScalarSensorType::ACC:
                     interface_->PublishAccelerometer(pubs_.at(sensor->GetName()), (Accelerometer*)sensor);
@@ -587,17 +606,10 @@ void ROS2SimulationManager::SimulationStepCompleted(Scalar timeStep)
                     interface_->PublishGyroscope(pubs_.at(sensor->GetName()), (Gyroscope*)sensor);
                     break;
                 case ScalarSensorType::IMU:
-                    interface_->PublishIMU(pubs_.at(sensor->GetName()), (IMU*)sensor);
+                    interface_->PublishIMU(pubs_.at(sensor->GetName()), (IMU*)sensor, options);
                     break;
                 case ScalarSensorType::ODOM:
                     interface_->PublishOdometry(pubs_.at(sensor->GetName()), (Odometry*)sensor);
-                    break;
-                case ScalarSensorType::DVL:
-                {
-                    interface_->PublishDVL(pubs_.at(sensor->GetName()), (DVL*)sensor);
-                    if(pubs_.find(sensor->GetName() + "/altitude") != pubs_.end())
-                        interface_->PublishDVLAltitude(pubs_.at(sensor->GetName() + "/altitude"), (DVL*)sensor);
-                }
                     break;
                 case ScalarSensorType::INS:
                 {
@@ -1525,6 +1537,11 @@ void ROS2SimulationManager::MSISScanReady(MSIS* msis)
     imgPubs_.at(msis->GetName()).publish(img);
     imgPubs_.at(msis->GetName() + "/display").publish(disp);
     std::static_pointer_cast<rclcpp::Publisher<sensor_msgs::msg::LaserScan>>(pubs_.at(msis->GetName() + "/beam"))->publish(laserscan);
+}
+
+std::unordered_map<std::string, SensorMsgOptions>& ROS2SimulationManager::GetSensorMsgOptions()
+{
+    return sensorMsgOptions_;
 }
 
 void ROS2SimulationManager::EnableCurrentsService(const std_srvs::srv::Trigger::Request::SharedPtr req, 

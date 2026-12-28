@@ -778,10 +778,20 @@ std::unique_ptr<Sensor, SensorDeleter> ROS2ScenarioParser::ParseSensor(XMLElemen
                         std_srvs::srv::SetBool::Response::SharedPtr res)> callbackFunc =
                         std::bind(&ROS2SimulationManager::SensorService, sim, _1, _2, sens.get());
         srvs[sensorName+"/set_enabled"] = nh_->create_service<std_srvs::srv::SetBool>(serviceTopicStr, callbackFunc);
-        sens->SetEnabled(false); // Sensor with an enable service starts as disabled
+        bool enabled = false; // Sensor with an enable service starts as disabled, unless told otherwise
+        item2->QueryBoolAttribute("enabled", &enabled);
+        sens->SetEnabled(enabled);
     }
 
     unsigned int queueSize = (unsigned int)ceil(sens->GetUpdateFrequency());
+
+    //How the measurements are published
+    SensorMsgOptions& options = sim->GetSensorMsgOptions()[sensorName];
+    options.frameId = frameIdStr;
+    item = element->FirstChildElement("ros_publisher");
+    item->QueryBoolAttribute("enu", &options.enu);
+    item->QueryBoolAttribute("only_bottom_lock", &options.onlyBottomLock);
+    item->QueryDoubleAttribute("min_velocity_variance", &options.minVelocityVariance);
 
     //Generate publishers for different sensor types
     switch(sens->GetType())
@@ -838,6 +848,8 @@ std::unique_ptr<Sensor, SensorDeleter> ROS2ScenarioParser::ParseSensor(XMLElemen
                 {
                     if (auto it = pubTopics.find("topic"); it != pubTopics.end())
                         pubs[sensorName] = nh_->create_publisher<stonefish_ros2::msg::DVL>(it->second, queueSize);
+                    if (auto it = pubTopics.find("velocity_topic"); it != pubTopics.end())
+                        pubs[sensorName + "/velocity"] = nh_->create_publisher<geometry_msgs::msg::TwistWithCovarianceStamped>(it->second, queueSize);
                     if (auto it = pubTopics.find("altitude_topic"); it != pubTopics.end())
                         pubs[sensorName + "/altitude"] = nh_->create_publisher<sensor_msgs::msg::Range>(it->second, queueSize);
                 }
