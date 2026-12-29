@@ -107,6 +107,16 @@ int main(int argc, char **argv)
         s.aa = sf::RenderQuality::HIGH;
         s.ssr = sf::RenderQuality::HIGH;
     }
+    else if(quality == "ultra") // Light is traced through the scene instead of mapped, and edges are smoothed by the samples
+    {
+        s.raySamples = 16;
+        s.shadows = sf::RenderQuality::DISABLED;
+        s.ao = sf::RenderQuality::DISABLED;
+        s.atmosphere = sf::RenderQuality::HIGH;
+        s.ocean = sf::RenderQuality::HIGH;
+        s.aa = sf::RenderQuality::DISABLED;
+        s.ssr = sf::RenderQuality::DISABLED;
+    }
     else // "medium"
     {
         s.shadows = sf::RenderQuality::MEDIUM;
